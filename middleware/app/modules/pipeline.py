@@ -6,6 +6,7 @@ retry_pending() : republie les preuves restées PENDING (Hedera était indisponi
 import logging
 
 from ..clients.base import CordaClient, HederaClient
+from ..core.proof_signing import ProofSigner
 from ..models import CordaEvent
 from .proof_generator import build_proof, proof_to_json
 from .sync_manager import SyncManager
@@ -15,10 +16,12 @@ log = logging.getLogger("middleware.pipeline")
 
 
 class Pipeline:
-    def __init__(self, corda: CordaClient, hedera: HederaClient, sync: SyncManager):
+    def __init__(self, corda: CordaClient, hedera: HederaClient, sync: SyncManager,
+                 signer: ProofSigner):
         self.corda = corda
         self.hedera = hedera
         self.sync = sync
+        self.signer = signer
 
     def poll_once(self) -> int:
         events = self.corda.fetch_new_events()
@@ -47,7 +50,7 @@ class Pipeline:
 
     def _publish_row(self, tx_id: str, proof_json: str) -> bool:
         try:
-            sequence = self.hedera.publish(proof_json)  # Hedera Connector
+            sequence = self.hedera.publish(self.signer.wrap(proof_json))  # Hedera Connector
         except Exception as e:  # réseau indisponible : on garde en PENDING et on réessaiera
             log.warning("Publication Hedera échouée pour %s : %s", tx_id, e)
             self.sync.mark_failed_attempt(tx_id, str(e))
