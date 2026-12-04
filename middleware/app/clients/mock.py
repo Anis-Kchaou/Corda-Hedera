@@ -57,5 +57,6 @@ class MockHederaClient:
     def tamper(self, sequence: int, new_hash: str) -> None:
         """Falsifie une preuve (scénario 3 : incohérence inter-chaînes)."""
         msg = json.loads(self._messages[sequence])
-        msg["document_hash"] = new_hash
+        target = msg["proof"] if isinstance(msg.get("proof"), dict) else msg
+        target["document_hash"] = new_hash
         self._messages[sequence] = json.dumps(msg)

@@ -2,3 +2,4 @@ fastapi>=0.110
 uvicorn[standard]>=0.29
 hiero-sdk-python>=0.3.0
 python-multipart>=0.0.20
+cryptography>=42

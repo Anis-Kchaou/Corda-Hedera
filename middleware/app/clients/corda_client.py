@@ -7,7 +7,8 @@ connecté au nœud Hospital. Routes du pont :
     POST /cases/{case_id}/status {status} -> {tx_id}
     GET  /events?cursor=N        -> {events: [...], next_cursor: N}
     GET  /states/{case_id}       -> {document_hash, status, ...} ou 404
-Le pont ne doit être joignable que par le middleware (réseau interne).
+Le pont ne doit être joignable que par le middleware (réseau interne) et exige
+l'en-tête X-Bridge-Key (secret partagé CORDA_BRIDGE_API_KEY).
 """
 import json
 import urllib.error
@@ -27,8 +28,12 @@ class CordaBridgeError(RuntimeError):
 
 
 class CordaBridgeClient:
-    def __init__(self, bridge_url: str, timeout: float = 15.0, start_cursor: int = 0):
+    def __init__(self, bridge_url: str, api_key: str, timeout: float = 15.0,
+                 start_cursor: int = 0):
+        if not api_key:
+            raise ValueError("CORDA_BRIDGE_API_KEY est requis pour joindre le pont Corda")
         self.bridge_url = bridge_url.rstrip("/")
+        self.api_key = api_key
         self.timeout = timeout
         self._cursor = start_cursor
 
@@ -37,7 +42,7 @@ class CordaBridgeClient:
     def _request(self, method: str, path: str, payload: Optional[dict] = None):
         """Renvoie (code_http, corps_json_ou_None). Lève CordaBridgeError si le pont est injoignable."""
         url = self.bridge_url + path
-        headers = {"Accept": "application/json"}
+        headers = {"Accept": "application/json", "X-Bridge-Key": self.api_key}
         data = None
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")

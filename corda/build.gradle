@@ -121,8 +121,30 @@ cordapp {
     targetPlatformVersion corda_platform_version.toInteger()
 }
 
+// RPC password comes from the environment so it never lives in the repository.
+def rpcPassword = System.getenv("CORDA_RPC_PASSWORD") ?: ""
+
+// Least privilege: exactly the RPC calls MedicalProofController makes, nothing else.
+def bridgePermissions = [
+        "StartFlow.tn.enis.medproof.flows.CreateMedicalProofFlow",
+        "StartFlow.tn.enis.medproof.flows.UpdateMedicalProofStatusFlow",
+        "InvokeRpc.vaultQuery",
+        "InvokeRpc.vaultQueryBy",
+        "InvokeRpc.wellKnownPartyFromX500Name",
+]
+// The Laboratory only reads its vault.
+def auditorPermissions = [
+        "InvokeRpc.vaultQuery",
+        "InvokeRpc.vaultQueryBy",
+]
+
 //Task to deploy the nodes in order to bootstrap a network
 task deployNodes(type: net.corda.plugins.Cordform, dependsOn: ['jar']) {
+    doFirst {
+        if (rpcPassword.length() < 16) {
+            throw new GradleException("Set CORDA_RPC_PASSWORD (16 characters minimum) before deployNodes")
+        }
+    }
 
     /* This property will load the CorDapps to each of the node by default, including the Notary. You can find them
      * in the cordapps folder of the node at build/nodes/Notary/cordapps. However, the notary doesn't really understand
@@ -155,7 +177,7 @@ task deployNodes(type: net.corda.plugins.Cordform, dependsOn: ['jar']) {
             address("localhost:10006")
             adminAddress("localhost:10046")
         }
-        rpcUsers = [[ user: "user1", "password": "test", "permissions": ["ALL"]]]
+        rpcUsers = [[ user: "bridge", "password": rpcPassword, "permissions": bridgePermissions]]
     }
     node {
         name "O=Laboratory,L=Sfax,C=TN"
@@ -164,6 +186,6 @@ task deployNodes(type: net.corda.plugins.Cordform, dependsOn: ['jar']) {
             address("localhost:10009")
             adminAddress("localhost:10049")
         }
-        rpcUsers = [[ user: "user1", "password": "test", "permissions": ["ALL"]]]
+        rpcUsers = [[ user: "auditor", "password": rpcPassword, "permissions": auditorPermissions]]
     }
 }
