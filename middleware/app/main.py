@@ -1,10 +1,11 @@
 """API FastAPI du middleware.  Lancer :  uvicorn app.main:app --reload --port 8000"""
 import asyncio
 import logging
+import secrets
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -17,6 +18,9 @@ from .core.proof_signing import ALGORITHM, ProofSigner
 from .core.storage import OffChainStore
 from .modules.pipeline import Pipeline
 from .modules.sync_manager import SyncManager
+from .security.anomaly_agent import AnomalyDetectionAgent
+from .security.document_gate import DocumentSecurityGate, DocumentSecurityRejected
+from .security.incident_agent import OllamaIncidentAgent
 from .services.case_service import CaseService
 
 logging.basicConfig(level=logging.INFO)
@@ -43,7 +47,53 @@ else:
     raise RuntimeError("PROOF_SIGNING_KEY est requis pour publier sur Hedera")
 
 pipeline = Pipeline(corda, hedera, sync, signer)
-cases = CaseService(store, corda, hedera, sync, signer)
+document_security = DocumentSecurityGate()
+anomaly_agent = AnomalyDetectionAgent(sync)
+incident_agent = OllamaIncidentAgent(
+    sync, settings.ollama_base_url, settings.ollama_model, timeout_s=settings.ollama_timeout_s
+)
+cases = CaseService(store, corda, hedera, sync, signer, document_security)
+
+
+def _analyze_security_event(event_type: str, outcome: str,
+                            case_id: str | None = None,
+                            finding_codes: tuple[str, ...] = ()) -> None:
+    for alert in anomaly_agent.record(event_type, outcome, case_id, finding_codes):
+        evidence = {
+            "case_id": alert["case_id"],
+            "alert_type": alert["alert_type"],
+            "severity": alert["severity"],
+            **alert["details"],
+        }
+        incident_agent.investigate(alert["alert_type"], evidence)
+
+
+def _record_security_event(background_tasks: BackgroundTasks, event_type: str,
+                           outcome: str, case_id: str | None = None,
+                           finding_codes: tuple[str, ...] = ()) -> None:
+    background_tasks.add_task(
+        _analyze_security_event, event_type, outcome, case_id, finding_codes
+    )
+
+
+def _schedule_integrity_incident(background_tasks: BackgroundTasks,
+                                 result: dict) -> None:
+    if result["status"] != "VALID" or result.get("proof_signature") != "VALID":
+        background_tasks.add_task(
+            incident_agent.investigate,
+            f"verification_{result['status'].lower()}",
+            result,
+        )
+
+
+def _require_security_admin(key: str) -> None:
+    if not settings.security_admin_key:
+        raise HTTPException(
+            status_code=503,
+            detail="SECURITY_ADMIN_KEY doit etre configure pour consulter les alertes.",
+        )
+    if not secrets.compare_digest(key, settings.security_admin_key):
+        raise HTTPException(status_code=403, detail="Cle de securite invalide.")
 
 
 @asynccontextmanager
@@ -90,7 +140,30 @@ def health():
             "configured": bool(settings.storage_dir),
             "directory": settings.storage_dir,
         },
+        "security": {
+            "document_gate": True,
+            "ollama_model": settings.ollama_model,
+            "admin_api_configured": bool(settings.security_admin_key),
+        },
     }
+
+
+@app.get("/security/alerts")
+def security_alerts(
+    x_security_admin_key: str = Header(default=""),
+    limit: int = Query(default=100, ge=1, le=1000),
+):
+    _require_security_admin(x_security_admin_key)
+    return sync.security_alerts(limit)
+
+
+@app.get("/security/incidents")
+def security_incidents(
+    x_security_admin_key: str = Header(default=""),
+    limit: int = Query(default=100, ge=1, le=1000),
+):
+    _require_security_admin(x_security_admin_key)
+    return sync.security_incidents(limit)
 
 
 @app.get("/proofs/public-key")
@@ -120,9 +193,22 @@ def sync_status():
     return {"stats": sync.stats(), "queue": sync.queue()}
 
 @app.post("/cases")
-def create_case(req: CreateCaseRequest):
+def create_case(req: CreateCaseRequest, background_tasks: BackgroundTasks):
     try:
-        return cases.create_case(req.record, req.document_type)
+        result = cases.create_case(req.record, req.document_type)
+        _record_security_event(
+            background_tasks, "json_case_creation", "SUCCESS", result["case_id"]
+        )
+        return result
+    except DocumentSecurityRejected as e:
+        _record_security_event(
+            background_tasks, "json_security_scan", "BLOCKED",
+            finding_codes=e.finding_codes,
+        )
+        raise HTTPException(
+            status_code=422,
+            detail={"message": str(e), "findings": list(e.finding_codes)},
+        )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
@@ -133,8 +219,13 @@ def history(case_id: str):
 
 
 @app.post("/cases/{case_id}/verify")
-def verify(case_id: str):
-    return cases.verify(case_id)
+def verify(case_id: str, background_tasks: BackgroundTasks):
+    result = cases.verify(case_id)
+    _record_security_event(
+        background_tasks, "verification", result["status"], case_id
+    )
+    _schedule_integrity_incident(background_tasks, result)
+    return result
 
 
 @app.get("/documents")
@@ -172,29 +263,48 @@ def documents():
 
 @app.post("/documents")
 async def register_document(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     category: str = Form("MEDICAL_RECORD"),
 ):
     try:
         if file.content_type not in (None, "application/pdf"):
             raise ValueError("Le fichier doit etre un PDF.")
-        pdf_data = await file.read()
+        pdf_data = await file.read(10 * 1024 * 1024 + 1)
+        if len(pdf_data) > 10 * 1024 * 1024:
+            raise ValueError("Le PDF ne doit pas depasser 10 MB.")
         created = cases.register_pdf(pdf_data, file.filename or "document.pdf", category)
         pipeline.poll_once()
         row = sync.latest_published(created["case_id"])
+        _record_security_event(
+            background_tasks, "upload", "SUCCESS", created["case_id"]
+        )
         return {
             **created,
             "document_hash": created["document_hash"],
             "status": "PUBLISHED" if row else "PENDING",
             "hedera_sequence": row["hedera_sequence"] if row else None,
         }
+    except DocumentSecurityRejected as e:
+        _record_security_event(
+            background_tasks, "pdf_security_scan", "BLOCKED",
+            finding_codes=e.finding_codes,
+        )
+        raise HTTPException(
+            status_code=422,
+            detail={"message": str(e), "findings": list(e.finding_codes)},
+        )
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
 
 
 @app.post("/documents/{case_id}/verify")
-async def verify_document(case_id: str, file: UploadFile = File(...)):
-    pdf_data = await file.read()
+async def verify_document(
+    case_id: str,
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+):
+    pdf_data = await file.read(10 * 1024 * 1024 + 1)
     if not pdf_data.startswith(b"%PDF-"):
         raise HTTPException(status_code=422, detail="Le fichier doit etre un PDF valide.")
     if len(pdf_data) > 10 * 1024 * 1024:
@@ -207,6 +317,10 @@ async def verify_document(case_id: str, file: UploadFile = File(...)):
         result["corda_hash"],
         result["hedera_hash"],
     )
+    _record_security_event(
+        background_tasks, "verification", result["status"], case_id
+    )
+    _schedule_integrity_incident(background_tasks, result)
     return result
 
 

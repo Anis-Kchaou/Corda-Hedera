@@ -37,6 +37,8 @@ The same commands work on macOS/Linux (use `cp .env.example .env`).
 | `UPLOAD_DIR`           | No       | Local disk folder, default `./uploads`. Do not put it in `public/`; Payload must enforce file access checks.  |
 | `NEXT_PUBLIC_SITE_URL` | No       | Public app origin, default `http://localhost:3000`. Change it when using another port/hostname. Not a secret. |
 | `PORT`                 | No       | HTTP port, default `3000`.                                                                                    |
+| `MEDPROOF_API_URL`     | No      | Middleware URL, default `http://127.0.0.1:8000`.                                                             |
+| `MEDPROOF_SECURITY_ADMIN_KEY` | For security views | Same secret as `SECURITY_ADMIN_KEY` in the middleware `.env`; server-side only. |
 
 Do **not** set `FIGMA`, `FIGMA_EID`, or other Figma environment variables locally.
 The Make host sets `FIGMA=1` itself; that explicit host flag is the only way the

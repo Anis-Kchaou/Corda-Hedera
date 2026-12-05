@@ -9,16 +9,20 @@ from ..core.storage import OffChainStore
 from ..models import VerificationStatus
 from ..modules.sync_manager import SyncManager
 from ..modules.verification_service import compare
+from ..security.document_gate import DocumentSecurityGate
 
 
 class CaseService:
     def __init__(self, store: OffChainStore, corda: CordaClient, hedera: HederaClient,
-                 sync: SyncManager, signer: ProofSigner):
+                 sync: SyncManager, signer: ProofSigner,
+                 document_security: DocumentSecurityGate | None = None):
         self.store, self.corda, self.hedera, self.sync = store, corda, hedera, sync
         self.signer = signer
+        self.document_security = document_security or DocumentSecurityGate()
 
     def create_case(self, record: dict[str, Any], document_type: str = "MEDICAL_RECORD") -> dict:
         case_id, cleaned = pseudonymize(record)
+        self.document_security.inspect_record(cleaned)
         document_hash = hash_record(cleaned)
         storage_ref = self.store.save(case_id, cleaned)
         tx_id = self.corda.record_case(case_id, document_hash, document_type, storage_ref)
@@ -30,6 +34,7 @@ class CaseService:
             raise ValueError("Le fichier doit etre un PDF valide.")
         if len(pdf_data) > 10 * 1024 * 1024:
             raise ValueError("Le PDF ne doit pas depasser 10 MB.")
+        self.document_security.inspect_pdf(pdf_data)
 
         case_id = new_case_id()
         document_hash = hash_pdf(pdf_data)
