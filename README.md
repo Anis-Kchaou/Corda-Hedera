@@ -22,6 +22,9 @@ PDF → SHA-256 → stockage hors chaîne → Corda (Hospital → Laboratory) �
 | `data/` | Stockage hors chaîne des PDF et base de synchronisation (jamais commités) |
 | `docs/` | Architecture, format des preuves, guide Corda |
 
+La couche de sécurité locale du middleware est décrite dans
+[`docs/security-layer.md`](docs/security-layer.md).
+
 ---
 
 ## Étape 0 — Prérequis

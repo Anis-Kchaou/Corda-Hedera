@@ -26,3 +26,8 @@ class Settings:
 
     # Clé Ed25519 (32 octets en hex) qui signe les preuves publiées sur Hedera.
     proof_signing_key: str = os.getenv("PROOF_SIGNING_KEY", "")
+
+    ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434")
+    ollama_model: str = os.getenv("OLLAMA_MODEL", "llama3.1:8b")
+    ollama_timeout_s: float = float(os.getenv("OLLAMA_TIMEOUT_S", "120"))
+    security_admin_key: str = os.getenv("SECURITY_ADMIN_KEY", "")

@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
 import {
+  AlertTriangle,
   Activity,
   ArrowDownToLine,
   ArrowRight,
@@ -32,6 +33,7 @@ import {
   Search,
   Settings2,
   ShieldCheck,
+  ShieldAlert,
   Upload,
   X,
 } from 'lucide-react'
@@ -47,6 +49,70 @@ type Doc = {
   hederaSequence?: string
   hederaHash?: string
 }
+type SecurityAlert = {
+  alert_id: string
+  alert_type: string
+  severity: string
+  case_id: string | null
+  details: Record<string, unknown>
+  created_at: string
+}
+type SecurityReport = {
+  summary?: string
+  evidence?: string[]
+  recommendations?: string[]
+  confidence?: string
+  error?: string
+}
+type SecurityIncident = {
+  incident_id: string
+  trigger: string
+  case_id: string | null
+  status: string
+  report: SecurityReport | null
+  created_at: string
+  updated_at: string
+}
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+function isSecurityAlert(value: unknown): value is SecurityAlert {
+  return (
+    isObject(value) &&
+    typeof value.alert_id === 'string' &&
+    typeof value.alert_type === 'string' &&
+    typeof value.severity === 'string' &&
+    (typeof value.case_id === 'string' || value.case_id === null) &&
+    isObject(value.details) &&
+    typeof value.created_at === 'string'
+  )
+}
+function isSecurityReport(value: unknown): value is SecurityReport {
+  if (!isObject(value)) return false
+  return (
+    (value.summary === undefined || typeof value.summary === 'string') &&
+    (value.error === undefined || typeof value.error === 'string') &&
+    (value.confidence === undefined || typeof value.confidence === 'string') &&
+    (value.evidence === undefined ||
+      (Array.isArray(value.evidence) &&
+        value.evidence.every((item) => typeof item === 'string'))) &&
+    (value.recommendations === undefined ||
+      (Array.isArray(value.recommendations) &&
+        value.recommendations.every((item) => typeof item === 'string')))
+  )
+}
+function isSecurityIncident(value: unknown): value is SecurityIncident {
+  return (
+    isObject(value) &&
+    typeof value.incident_id === 'string' &&
+    typeof value.trigger === 'string' &&
+    (typeof value.case_id === 'string' || value.case_id === null) &&
+    typeof value.status === 'string' &&
+    (value.report === null || isSecurityReport(value.report)) &&
+    typeof value.created_at === 'string' &&
+    typeof value.updated_at === 'string'
+  )
+}
 const navigation = [
   { name: 'Dashboard', icon: LayoutDashboard },
   { name: 'Documents', icon: FolderOpen },
@@ -54,6 +120,7 @@ const navigation = [
   { name: 'Verify PDF', icon: ShieldCheck },
   { name: 'Synchronization', icon: RefreshCw },
   { name: 'Network overview', icon: Network },
+  { name: 'Security Center', icon: ShieldAlert },
 ]
 const steps = [
   { name: 'Upload PDF', sub: 'Secure document intake', icon: Upload },
@@ -129,8 +196,13 @@ export default function MedProof() {
     status?: string
     mocks: boolean
     corda: { configured: boolean; mode: string }
-    hedera: { configured: boolean; mode: string }
+    hedera: { configured: boolean; mode: string; topic_id?: string }
     storage: { configured: boolean }
+    security?: {
+      document_gate: boolean
+      ollama_model: string
+      admin_api_configured: boolean
+    }
   } | null>(null)
   const [statistics, setStatistics] = useState<{
     total_documents: number
@@ -145,6 +217,52 @@ export default function MedProof() {
     stats: { pending: number; rejected: number; published: number; total: number }
     queue: Array<Record<string, unknown>>
   } | null>(null)
+  const [securityAlerts, setSecurityAlerts] = useState<SecurityAlert[]>([])
+  const [securityIncidents, setSecurityIncidents] = useState<SecurityIncident[]>([])
+  const [securityLoading, setSecurityLoading] = useState(false)
+  const [securityError, setSecurityError] = useState('')
+  const [securityUpdatedAt, setSecurityUpdatedAt] = useState('')
+  const loadSecurityCenter = useCallback(async () => {
+    setSecurityLoading(true)
+    setSecurityError('')
+    try {
+      const [alertsResponse, incidentsResponse] = await Promise.all([
+        fetch('/api/security/alerts', { cache: 'no-store' }),
+        fetch('/api/security/incidents', { cache: 'no-store' }),
+      ])
+      const [alertsData, incidentsData]: [unknown, unknown] = await Promise.all([
+        alertsResponse.json(),
+        incidentsResponse.json(),
+      ])
+      if (!alertsResponse.ok || !incidentsResponse.ok) {
+        const errorData = !alertsResponse.ok ? alertsData : incidentsData
+        const detail =
+          typeof errorData === 'object' && errorData !== null && 'error' in errorData
+            ? String(errorData.error)
+            : typeof errorData === 'object' && errorData !== null && 'detail' in errorData
+              ? String(errorData.detail)
+              : 'Unable to load security information.'
+        throw new Error(detail)
+      }
+      if (
+        !Array.isArray(alertsData) ||
+        !alertsData.every(isSecurityAlert) ||
+        !Array.isArray(incidentsData) ||
+        !incidentsData.every(isSecurityIncident)
+      ) {
+        throw new Error('The middleware returned an unexpected security response.')
+      }
+      setSecurityAlerts(alertsData)
+      setSecurityIncidents(incidentsData)
+      setSecurityUpdatedAt(new Date().toISOString())
+    } catch (loadError) {
+      setSecurityError(
+        loadError instanceof Error ? loadError.message : 'Security data could not be loaded.',
+      )
+    } finally {
+      setSecurityLoading(false)
+    }
+  }, [])
   useEffect(() => {
     fetch('/api/documents')
       .then((r) => {
@@ -174,6 +292,12 @@ export default function MedProof() {
       .catch(() => setSyncStatus(null))
     return () => window.removeEventListener('hashchange', navigate)
   }, [])
+  useEffect(() => {
+    if (page !== 'Security Center') return
+    void loadSecurityCenter()
+    const interval = window.setInterval(() => void loadSecurityCenter(), 30000)
+    return () => window.clearInterval(interval)
+  }, [page, loadSecurityCenter])
   useEffect(() => {
     const refresh = async () => {
       await Promise.all([
@@ -220,9 +344,7 @@ export default function MedProof() {
     date.setUTCHours(0, 0, 0, 0)
     date.setUTCDate(date.getUTCDate() - (chartDays - 1 - index))
     const key = date.toISOString().slice(0, 10)
-    const entries = chartHistory.filter(
-      (item) => String(item.created_at).slice(0, 10) === key,
-    )
+    const entries = chartHistory.filter((item) => String(item.created_at).slice(0, 10) === key)
     return {
       key,
       valid: entries.filter((item) => item.status === 'VALID').length,
@@ -231,13 +353,14 @@ export default function MedProof() {
     }
   })
   const refreshLiveData = async () => {
-    const [documentsResponse, statisticsResponse, syncResponse, healthResponse] =
-      await Promise.all([
+    const [documentsResponse, statisticsResponse, syncResponse, healthResponse] = await Promise.all(
+      [
         fetch('/api/documents', { cache: 'no-store' }),
         fetch('/api/dashboard/statistics', { cache: 'no-store' }),
         fetch('/api/sync/status', { cache: 'no-store' }),
         fetch('/api/health', { cache: 'no-store' }),
-      ])
+      ],
+    )
     if (documentsResponse.ok) {
       const documentsData = await documentsResponse.json()
       setDocs(Array.isArray(documentsData) ? documentsData : [])
@@ -516,6 +639,11 @@ export default function MedProof() {
                     {docs.length}
                   </span>
                 )}
+                {n.name === 'Security Center' && securityAlerts.length > 0 && (
+                  <span className="ml-auto rounded bg-rose-50 px-1.5 py-0.5 text-[9px] font-semibold text-rose-700">
+                    {securityAlerts.length}
+                  </span>
+                )}
               </a>
             ))}
           </nav>
@@ -675,7 +803,9 @@ export default function MedProof() {
                   },
                   {
                     title: 'Pending registration',
-                    count: statistics?.sync?.pending ?? docs.filter((d) => d.status === 'PENDING').length,
+                    count:
+                      statistics?.sync?.pending ??
+                      docs.filter((d) => d.status === 'PENDING').length,
                     icon: Clock3,
                     sub: 'Awaiting network confirmation',
                     color: 'bg-amber-50 text-amber-600',
@@ -797,15 +927,26 @@ export default function MedProof() {
                       const validPath = makePath('valid')
                       return (
                         <>
-                          <path
-                            d={`${validPath} L637 148 L35 148Z`}
-                            fill="url(#area)"
-                          />
+                          <path d={`${validPath} L637 148 L35 148Z`} fill="url(#area)" />
                           <path d={validPath} fill="none" stroke="#169c94" strokeWidth="2.5" />
-                          <path d={makePath('modified')} fill="none" stroke="#eab64f" strokeWidth="1.5" />
-                          <path d={makePath('inconsistent')} fill="none" stroke="#e7888d" strokeWidth="1.5" />
+                          <path
+                            d={makePath('modified')}
+                            fill="none"
+                            stroke="#eab64f"
+                            strokeWidth="1.5"
+                          />
+                          <path
+                            d={makePath('inconsistent')}
+                            fill="none"
+                            stroke="#e7888d"
+                            strokeWidth="1.5"
+                          />
                           {chartBuckets.map((bucket, index) => {
-                            if (period === 'Last 7 days' || index % 5 === 0 || index === chartBuckets.length - 1) {
+                            if (
+                              period === 'Last 7 days' ||
+                              index % 5 === 0 ||
+                              index === chartBuckets.length - 1
+                            ) {
                               const x = 35 + index * (602 / Math.max(chartBuckets.length - 1, 1))
                               const label = new Date(`${bucket.key}T00:00:00Z`).toLocaleDateString(
                                 'en-US',
@@ -814,7 +955,14 @@ export default function MedProof() {
                                   : { day: '2-digit', month: 'short', timeZone: 'UTC' },
                               )
                               return (
-                                <text key={bucket.key} x={x} y="174" fontSize="9" fill="#8b98a5" textAnchor="middle">
+                                <text
+                                  key={bucket.key}
+                                  x={x}
+                                  y="174"
+                                  fontSize="9"
+                                  fill="#8b98a5"
+                                  textAnchor="middle"
+                                >
                                   {label}
                                 </text>
                               )
@@ -841,7 +989,10 @@ export default function MedProof() {
                     {[
                       {
                         name: 'Corda',
-                        sub: health?.corda.mode === 'mock' ? 'Mock permissioned ledger' : 'Permissioned ledger',
+                        sub:
+                          health?.corda.mode === 'mock'
+                            ? 'Mock permissioned ledger'
+                            : 'Permissioned ledger',
                         icon: Network,
                         configured: health?.corda.configured ?? false,
                         available: health?.status ? true : false,
@@ -849,7 +1000,10 @@ export default function MedProof() {
                       },
                       {
                         name: 'Hedera Testnet',
-                        sub: health?.hedera.mode === 'mock' ? 'Mock consensus network' : 'Public proof anchoring',
+                        sub:
+                          health?.hedera.mode === 'mock'
+                            ? 'Mock consensus network'
+                            : 'Public proof anchoring',
                         icon: Globe2,
                         configured: health?.hedera.configured ?? false,
                         available: health?.status ? true : false,
@@ -1079,8 +1233,8 @@ export default function MedProof() {
                     </h3>
                     <p className="mt-2 text-xs leading-6">
                       Case <strong>{caseId}</strong> was registered with SHA-256{' '}
-                      <strong>{hash.slice(0, 12)}...</strong>. The synchronization pipeline
-                      will publish or retry the Hedera proof when needed.
+                      <strong>{hash.slice(0, 12)}...</strong>. The synchronization pipeline will
+                      publish or retry the Hedera proof when needed.
                     </p>
                   </div>
                 )}
@@ -1149,14 +1303,29 @@ export default function MedProof() {
           {['Synchronization', 'Network overview'].includes(page) && (
             <>
               <div className="mb-5 rounded-xl border border-teal-200 bg-teal-50 p-4 text-xs leading-6 text-teal-800">
-                Corda: {health?.corda.mode === 'bridge' ? 'real bridge configured' : 'mock mode'} ·
-                {' '}Hedera: {health?.hedera.mode === 'testnet' ? 'real Testnet configured' : 'mock mode'} ·
-                {' '}Off-chain storage: {health?.storage.configured ? 'available' : 'unavailable'}
+                Corda: {health?.corda.mode === 'bridge' ? 'real bridge configured' : 'mock mode'} ·{' '}
+                Hedera:{' '}
+                {health?.hedera.mode === 'testnet' ? 'real Testnet configured' : 'mock mode'} ·{' '}
+                Off-chain storage: {health?.storage.configured ? 'available' : 'unavailable'}
               </div>
               <div className="grid gap-5 md:grid-cols-3">
                 {[
-                  { name: 'Corda ledger', state: health?.corda.mode === 'bridge' ? 'Connected' : 'Mock mode', detail: health?.corda.mode === 'bridge' ? 'Permissioned ledger bridge' : 'Permissioned ledger simulation' },
-                  { name: 'Hedera Testnet', state: health?.hedera.mode === 'testnet' ? 'Connected' : 'Mock mode', detail: health?.hedera.mode === 'testnet' ? health.hedera.topic_id || 'Testnet topic' : 'Consensus simulation' },
+                  {
+                    name: 'Corda ledger',
+                    state: health?.corda.mode === 'bridge' ? 'Connected' : 'Mock mode',
+                    detail:
+                      health?.corda.mode === 'bridge'
+                        ? 'Permissioned ledger bridge'
+                        : 'Permissioned ledger simulation',
+                  },
+                  {
+                    name: 'Hedera Testnet',
+                    state: health?.hedera.mode === 'testnet' ? 'Connected' : 'Mock mode',
+                    detail:
+                      health?.hedera.mode === 'testnet'
+                        ? health.hedera.topic_id || 'Testnet topic'
+                        : 'Consensus simulation',
+                  },
                   { name: 'Off-chain storage', state: 'Available', detail: 'Private PDF storage' },
                 ].map((network, i) => (
                   <Card key={network.name} className="p-6">
@@ -1165,11 +1334,15 @@ export default function MedProof() {
                     </span>
                     <h2 className="text-lg font-semibold">{network.name}</h2>
                     <div className="my-4">
-                      <Badge status={network.state === 'Available' || network.state === 'Connected' ? 'VALID' : 'PENDING'} />
+                      <Badge
+                        status={
+                          network.state === 'Available' || network.state === 'Connected'
+                            ? 'VALID'
+                            : 'PENDING'
+                        }
+                      />
                     </div>
-                    <p className="text-xs leading-6 text-slate-500">
-                      {network.detail}
-                    </p>
+                    <p className="text-xs leading-6 text-slate-500">{network.detail}</p>
                     <dl className="mt-5 space-y-4 border-t border-slate-100 pt-5 text-xs">
                       <div className="flex justify-between">
                         <dt className="text-slate-400">Environment</dt>
@@ -1201,9 +1374,15 @@ export default function MedProof() {
                         {syncStatus.queue.map((row) => (
                           <tr key={String(row.corda_tx_id)} className="border-b border-slate-100">
                             <td className="px-3 py-3 font-semibold">{String(row.case_id)}</td>
-                            <td className="px-3 py-3 font-mono text-[10px]">{String(row.corda_tx_id)}</td>
-                            <td className="px-3 py-3">{row.hedera_sequence == null ? '—' : String(row.hedera_sequence)}</td>
-                            <td className="px-3 py-3"><Badge status={String(row.status)} /></td>
+                            <td className="px-3 py-3 font-mono text-[10px]">
+                              {String(row.corda_tx_id)}
+                            </td>
+                            <td className="px-3 py-3">
+                              {row.hedera_sequence == null ? '—' : String(row.hedera_sequence)}
+                            </td>
+                            <td className="px-3 py-3">
+                              <Badge status={String(row.status)} />
+                            </td>
                             <td className="px-3 py-3">{String(row.attempts)}</td>
                           </tr>
                         ))}
@@ -1235,6 +1414,371 @@ export default function MedProof() {
                 </div>
               </Card>
             </>
+          )}
+          {page === 'Security Center' && (
+            <div className="space-y-5">
+              <Card className="flex flex-wrap items-center justify-between gap-4 p-6">
+                <div className="flex items-start gap-3">
+                  <span className="rounded-xl bg-teal-50 p-3 text-teal-700">
+                    <ShieldAlert size={22} />
+                  </span>
+                  <div>
+                    <h2 className="text-base font-semibold">Security monitoring & incidents</h2>
+                    <p className="mt-1 max-w-2xl text-xs leading-5 text-slate-500">
+                      Local document screening, anomaly signals and Ollama-assisted reports. The
+                      agents can recommend actions, but cannot change Corda or Hedera.
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <span
+                        className={`rounded-md px-2 py-1 text-[10px] font-medium ${
+                          health?.security?.admin_api_configured
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : 'bg-amber-50 text-amber-700'
+                        }`}
+                      >
+                        {health?.security?.admin_api_configured
+                          ? 'Middleware security key configured'
+                          : health
+                            ? 'Middleware security key not configured'
+                            : 'Middleware status unavailable'}
+                      </span>
+                      <span className="rounded-md bg-slate-100 px-2 py-1 text-[10px] text-slate-600">
+                        Local model: {health?.security?.ollama_model || 'not reported'}
+                      </span>
+                      {securityUpdatedAt && (
+                        <span className="px-1 py-1 text-[10px] text-slate-400">
+                          Updated {new Date(securityUpdatedAt).toLocaleTimeString()}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  className={button}
+                  onClick={() => void loadSecurityCenter()}
+                  disabled={securityLoading}
+                >
+                  <RefreshCw size={14} className={securityLoading ? 'animate-spin' : ''} />
+                  Refresh security data
+                </button>
+              </Card>
+
+              {securityError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-amber-200 bg-amber-50 p-4 text-xs text-amber-800"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+                    <div>
+                      <p className="font-semibold">Security data could not be loaded</p>
+                      <p className="mt-1 leading-5">{securityError}</p>
+                      <p className="mt-2 text-[10px] leading-5 text-amber-700">
+                        Set the same SECURITY_ADMIN_KEY in the middleware environment and
+                        MEDPROOF_SECURITY_ADMIN_KEY in dashboard/.env, then restart both services.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                {[
+                  {
+                    label: 'Security alerts',
+                    value: securityAlerts.length,
+                    detail: 'Latest entries loaded',
+                    icon: Bell,
+                    color: 'bg-amber-50 text-amber-600',
+                  },
+                  {
+                    label: 'High priority',
+                    value: securityAlerts.filter((item) => item.severity === 'HIGH').length,
+                    detail: 'Require human review',
+                    icon: AlertTriangle,
+                    color: 'bg-rose-50 text-rose-600',
+                  },
+                  {
+                    label: 'Incident reports',
+                    value: securityIncidents.length,
+                    detail: 'Generated or pending',
+                    icon: FileSearch,
+                    color: 'bg-blue-50 text-blue-600',
+                  },
+                  {
+                    label: 'Ollama model',
+                    value: health?.security?.ollama_model || '—',
+                    detail: 'Local inference only',
+                    icon: Activity,
+                    color: 'bg-teal-50 text-teal-700',
+                  },
+                ].map((item) => (
+                  <Card key={item.label} className="p-4">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] text-slate-500">{item.label}</span>
+                      <span className={`rounded-lg p-2 ${item.color}`}>
+                        <item.icon size={16} />
+                      </span>
+                    </div>
+                    <p className="mt-3 truncate text-xl font-semibold text-slate-800">
+                      {item.value}
+                    </p>
+                    <p className="mt-1 text-[10px] text-slate-400">{item.detail}</p>
+                  </Card>
+                ))}
+              </div>
+
+              <Card className="p-6">
+                <div className="mb-5 flex items-center justify-between">
+                  <div>
+                    <h2 className="font-semibold">Security workflow</h2>
+                    <p className="mt-1 text-[11px] text-slate-400">
+                      The security layer runs alongside document registration and verification.
+                    </p>
+                  </div>
+                  <ShieldCheck size={18} className="text-teal-600" />
+                </div>
+                <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+                  {[
+                    {
+                      title: '1. Intake gate',
+                      icon: FileSearch,
+                      description:
+                        'Scans PDFs locally for active content and extracts text for Presidio pattern checks. Suspect, encrypted, oversized or image-only files are blocked before registration and require review outside this automated flow.',
+                    },
+                    {
+                      title: '2. Privacy check',
+                      icon: LockKeyhole,
+                      description:
+                        'Checks PDFs and pseudonymized JSON for common identifiers. Findings contain entity categories only; matching text is not stored or sent to Ollama.',
+                    },
+                    {
+                      title: '3. Anomaly signals',
+                      icon: Activity,
+                      description:
+                        'Rules flag upload and verification bursts. Isolation Forest starts after a 30-event baseline; signals are aggregate because user authentication is not yet available.',
+                    },
+                    {
+                      title: '4. Human-led response',
+                      icon: Network,
+                      description:
+                        'Local Ollama summarizes allowlisted statuses and hashes. Reports are advisory only; a person must review any proposed ledger action.',
+                    },
+                  ].map((stage) => (
+                    <div
+                      key={stage.title}
+                      className="rounded-lg border border-slate-100 bg-slate-50/70 p-4"
+                    >
+                      <span className="mb-3 inline-flex rounded-lg bg-white p-2 text-teal-700 shadow-sm">
+                        <stage.icon size={16} />
+                      </span>
+                      <h3 className="text-xs font-semibold">{stage.title}</h3>
+                      <p className="mt-2 text-[10px] leading-5 text-slate-500">
+                        {stage.description}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </Card>
+
+              <div className="grid gap-5 xl:grid-cols-2">
+                <Card className="overflow-hidden">
+                  <div className="flex items-center justify-between border-b border-slate-100 p-5">
+                    <div>
+                      <h2 className="font-semibold">Recent alerts</h2>
+                      <p className="mt-1 text-[10px] text-slate-400">
+                        Rule-based and Isolation Forest signals from SQLite
+                      </p>
+                    </div>
+                    <span className="rounded-md bg-slate-100 px-2 py-1 text-[10px] text-slate-600">
+                      {securityAlerts.length}
+                    </span>
+                  </div>
+                  {securityLoading && securityAlerts.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 p-10 text-xs text-slate-400">
+                      <LoaderCircle className="animate-spin" size={16} />
+                      Loading alerts…
+                    </div>
+                  ) : securityError && securityAlerts.length === 0 ? (
+                    <div className="p-10 text-center">
+                      <AlertTriangle className="mx-auto mb-3 text-amber-500" size={24} />
+                      <h3 className="text-xs font-medium">Alerts unavailable</h3>
+                      <p className="mt-1 text-[10px] text-slate-400">
+                        The middleware did not return alert data. Retry after checking the
+                        connection and API key.
+                      </p>
+                    </div>
+                  ) : securityAlerts.length ? (
+                    <div className="divide-y divide-slate-100">
+                      {securityAlerts.slice(0, 20).map((alert) => (
+                        <article key={alert.alert_id} className="p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-700">
+                              {alert.alert_type.replaceAll('_', ' ')}
+                            </span>
+                            <span
+                              className={`rounded-md px-2 py-1 text-[9px] font-semibold ${
+                                alert.severity === 'HIGH'
+                                  ? 'bg-rose-50 text-rose-700'
+                                  : alert.severity === 'MEDIUM'
+                                    ? 'bg-amber-50 text-amber-700'
+                                    : 'bg-teal-50 text-teal-700'
+                              }`}
+                            >
+                              {alert.severity}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[10px] text-slate-400">
+                            {alert.case_id || 'Workspace-wide'} ·{' '}
+                            {new Date(alert.created_at).toLocaleString()}
+                          </p>
+                          <dl className="mt-3 space-y-1.5">
+                            {Object.entries(alert.details).map(([key, value]) => (
+                              <div key={key} className="flex gap-2 text-[10px]">
+                                <dt className="shrink-0 text-slate-400">
+                                  {key.replaceAll('_', ' ')}
+                                </dt>
+                                <dd className="break-all text-slate-600">
+                                  {Array.isArray(value) ? value.join(', ') : String(value)}
+                                </dd>
+                              </div>
+                            ))}
+                          </dl>
+                        </article>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-10 text-center">
+                      <ShieldCheck className="mx-auto mb-3 text-emerald-500" size={24} />
+                      <h3 className="text-xs font-medium">No security alerts</h3>
+                      <p className="mt-1 text-[10px] text-slate-400">
+                        Alerts will appear here when an intake check or anomaly rule fires.
+                      </p>
+                    </div>
+                  )}
+                  {securityAlerts.length > 20 && (
+                    <p className="border-t border-slate-100 px-4 py-3 text-[10px] text-slate-400">
+                      Showing the latest 20 of {securityAlerts.length} alerts.
+                    </p>
+                  )}
+                </Card>
+
+                <Card className="overflow-hidden">
+                  <div className="flex items-center justify-between border-b border-slate-100 p-5">
+                    <div>
+                      <h2 className="font-semibold">Incident reports</h2>
+                      <p className="mt-1 text-[10px] text-slate-400">
+                        Local Ollama analysis · read-only · human review required
+                      </p>
+                    </div>
+                    <span className="rounded-md bg-slate-100 px-2 py-1 text-[10px] text-slate-600">
+                      {securityIncidents.length}
+                    </span>
+                  </div>
+                  {securityLoading && securityIncidents.length === 0 ? (
+                    <div className="flex items-center justify-center gap-2 p-10 text-xs text-slate-400">
+                      <LoaderCircle className="animate-spin" size={16} />
+                      Loading incident reports…
+                    </div>
+                  ) : securityError && securityIncidents.length === 0 ? (
+                    <div className="p-10 text-center">
+                      <AlertTriangle className="mx-auto mb-3 text-amber-500" size={24} />
+                      <h3 className="text-xs font-medium">Incident reports unavailable</h3>
+                      <p className="mt-1 text-[10px] text-slate-400">
+                        The middleware did not return incident data. Retry after checking the
+                        connection and API key.
+                      </p>
+                    </div>
+                  ) : securityIncidents.length ? (
+                    <div className="divide-y divide-slate-100">
+                      {securityIncidents.slice(0, 20).map((incident) => (
+                        <article key={incident.incident_id} className="p-4">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-700">
+                              {incident.trigger.replaceAll('_', ' ')}
+                            </span>
+                            <span
+                              className={`rounded-md px-2 py-1 text-[9px] font-semibold ${
+                                incident.status === 'READY'
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : incident.status === 'UNAVAILABLE'
+                                    ? 'bg-rose-50 text-rose-700'
+                                    : 'bg-amber-50 text-amber-700'
+                              }`}
+                            >
+                              {incident.status}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-[10px] text-slate-400">
+                            {incident.case_id || 'Workspace-wide'} ·{' '}
+                            {new Date(incident.updated_at).toLocaleString()}
+                          </p>
+                          {incident.report?.summary && (
+                            <p className="mt-3 text-xs leading-5 text-slate-600">
+                              {incident.report.summary}
+                            </p>
+                          )}
+                          {incident.report?.error && (
+                            <p className="mt-3 rounded-md bg-rose-50 p-3 text-[10px] leading-5 text-rose-700">
+                              {incident.report.error}
+                            </p>
+                          )}
+                          {incident.report?.evidence?.length ? (
+                            <div className="mt-3">
+                              <h3 className="text-[10px] font-semibold text-slate-500">Evidence</h3>
+                              <ul className="mt-1 space-y-1 text-[10px] leading-5 text-slate-500">
+                                {incident.report.evidence.map((item, index) => (
+                                  <li key={`${incident.incident_id}-evidence-${index}`}>
+                                    · {item}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : null}
+                          {incident.report?.recommendations?.length ? (
+                            <div className="mt-3 rounded-md border border-teal-100 bg-teal-50/70 p-3">
+                              <h3 className="text-[10px] font-semibold text-teal-800">
+                                Human-review recommendations
+                                {incident.report.confidence
+                                  ? ` · ${incident.report.confidence} confidence`
+                                  : ''}
+                              </h3>
+                              <ul className="mt-1 space-y-1 text-[10px] leading-5 text-teal-800">
+                                {incident.report.recommendations.map((item, index) => (
+                                  <li key={`${incident.incident_id}-recommendation-${index}`}>
+                                    · {item}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ) : null}
+                          {incident.status === 'PENDING' && (
+                            <p className="mt-3 flex items-center gap-2 text-[10px] text-amber-700">
+                              <LoaderCircle className="animate-spin" size={13} />
+                              Waiting for the local model to finish.
+                            </p>
+                          )}
+                        </article>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-10 text-center">
+                      <FileSearch className="mx-auto mb-3 text-slate-300" size={24} />
+                      <h3 className="text-xs font-medium">No incident reports yet</h3>
+                      <p className="mt-1 text-[10px] text-slate-400">
+                        Reports are created for blocked documents and non-valid verification
+                        results.
+                      </p>
+                    </div>
+                  )}
+                  {securityIncidents.length > 20 && (
+                    <p className="border-t border-slate-100 px-4 py-3 text-[10px] text-slate-400">
+                      Showing the latest 20 of {securityIncidents.length} incident reports.
+                    </p>
+                  )}
+                </Card>
+              </div>
+            </div>
           )}
           {page === 'Settings' && (
             <div className="max-w-3xl space-y-5">

@@ -7,6 +7,7 @@ SQLite (stdlib) pour démarrer ; migrable vers PostgreSQL plus tard.
 import sqlite3
 import threading
 from datetime import datetime, timezone
+import json
 from typing import Optional
 
 from ..models import CordaEvent, Proof, SyncStatus
@@ -52,6 +53,34 @@ CREATE TABLE IF NOT EXISTS verifications (
 )
 """
 
+_SECURITY_SCHEMA = """
+CREATE TABLE IF NOT EXISTS security_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    event_type TEXT NOT NULL,
+    case_id TEXT,
+    outcome TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS security_events_created_at ON security_events(created_at);
+CREATE TABLE IF NOT EXISTS security_alerts (
+    alert_id TEXT PRIMARY KEY,
+    alert_type TEXT NOT NULL,
+    severity TEXT NOT NULL,
+    case_id TEXT,
+    details_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS security_incidents (
+    incident_id TEXT PRIMARY KEY,
+    trigger TEXT NOT NULL,
+    case_id TEXT,
+    status TEXT NOT NULL,
+    report_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+"""
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -66,6 +95,7 @@ class SyncManager:
             self._conn.execute(_SCHEMA)
             self._conn.execute(_DOCUMENTS_SCHEMA)
             self._conn.execute(_VERIFICATION_SCHEMA)
+            self._conn.executescript(_SECURITY_SCHEMA)
             self._conn.commit()
 
     def register_document(self, case_id: str, category: str, filename: str,
@@ -211,3 +241,94 @@ class SyncManager:
                 (case_id,),
             ).fetchone()
         return dict(row) if row else None
+
+    def record_security_event(self, event_type: str, case_id: Optional[str],
+                              outcome: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO security_events (event_type, case_id, outcome, created_at) "
+                "VALUES (?,?,?,?)",
+                (event_type, case_id, outcome, _now()),
+            )
+            self._conn.commit()
+
+    def security_events(self, limit: int = 1000) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT id, event_type, case_id, outcome, created_at "
+                "FROM security_events ORDER BY id DESC LIMIT ?",
+                (max(1, min(limit, 5000)),),
+            ).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
+    def register_security_alert(self, alert_id: str, alert_type: str, severity: str,
+                                case_id: Optional[str], details: dict) -> bool:
+        with self._lock:
+            cursor = self._conn.execute(
+                "INSERT OR IGNORE INTO security_alerts "
+                "(alert_id, alert_type, severity, case_id, details_json, created_at) "
+                "VALUES (?,?,?,?,?,?)",
+                (alert_id, alert_type, severity, case_id, json.dumps(details), _now()),
+            )
+            self._conn.commit()
+            return cursor.rowcount == 1
+
+    def security_alerts(self, limit: int = 100) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM security_alerts ORDER BY created_at DESC LIMIT ?",
+                (max(1, min(limit, 1000)),),
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["details"] = json.loads(item.pop("details_json"))
+            result.append(item)
+        return result
+
+    def create_security_incident(self, incident_id: str, trigger: str,
+                                 case_id: Optional[str]) -> None:
+        with self._lock:
+            now = _now()
+            self._conn.execute(
+                "INSERT INTO security_incidents "
+                "(incident_id, trigger, case_id, status, created_at, updated_at) "
+                "VALUES (?,?,?,'PENDING',?,?)",
+                (incident_id, trigger, case_id, now, now),
+            )
+            self._conn.commit()
+
+    def update_security_incident(self, incident_id: str, status: str,
+                                 report: dict) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE security_incidents SET status=?, report_json=?, updated_at=? "
+                "WHERE incident_id=?",
+                (status, json.dumps(report, ensure_ascii=False), _now(), incident_id),
+            )
+            self._conn.commit()
+
+    def security_incidents(self, limit: int = 100) -> list[dict]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM security_incidents ORDER BY created_at DESC LIMIT ?",
+                (max(1, min(limit, 1000)),),
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["report"] = json.loads(item.pop("report_json")) if item["report_json"] else None
+            result.append(item)
+        return result
+
+    def security_incident(self, incident_id: str) -> Optional[dict]:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM security_incidents WHERE incident_id=?",
+                (incident_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["report"] = json.loads(item.pop("report_json")) if item["report_json"] else None
+        return item

@@ -1,6 +1,10 @@
 """Les 4 scénarios de démonstration, avec les mocks (aucun réseau requis)."""
+import io
 import json
 import tempfile
+
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from app.clients.mock import MockCordaClient, MockHederaClient
 from app.core.proof_signing import ProofSigner
@@ -10,6 +14,27 @@ from app.modules.sync_manager import SyncManager
 from app.services.case_service import CaseService
 
 RECORD = {"nom": "Test", "prenom": "Fictif", "diagnostic": "grippe", "analyses": [1, 2, 3]}
+
+
+def make_pdf() -> bytes:
+    writer = PdfWriter()
+    page = writer.add_blank_page(width=240, height=120)
+    font = DictionaryObject({
+        NameObject("/Type"): NameObject("/Font"),
+        NameObject("/Subtype"): NameObject("/Type1"),
+        NameObject("/BaseFont"): NameObject("/Helvetica"),
+    })
+    page[NameObject("/Resources")] = DictionaryObject({
+        NameObject("/Font"): DictionaryObject({
+            NameObject("/F1"): writer._add_object(font),
+        }),
+    })
+    content = DecodedStreamObject()
+    content.set_data(b"BT /F1 12 Tf 10 60 Td (Fictional report) Tj ET")
+    page[NameObject("/Contents")] = writer._add_object(content)
+    output = io.BytesIO()
+    writer.write(output)
+    return output.getvalue()
 
 
 def make_env():
@@ -109,7 +134,7 @@ def test_duplicate_event_is_idempotent():
 
 def test_pdf_registration_and_verification():
     store, corda, hedera, sync, pipe, svc = make_env()
-    pdf = b"%PDF-1.4\nmedproof-test-document\n%%EOF"
+    pdf = make_pdf()
     case = svc.register_pdf(pdf, "report.pdf", "Lab report")
     pipe.poll_once()
 
