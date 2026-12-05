@@ -13,6 +13,7 @@ from .clients.hedera_client import HederaClientImpl
 from .clients.mock import MockCordaClient, MockHederaClient
 from .config import Settings
 from .core.hashing import hash_record
+from .core.proof_signing import ALGORITHM, ProofSigner
 from .core.storage import OffChainStore
 from .modules.pipeline import Pipeline
 from .modules.sync_manager import SyncManager
@@ -26,14 +27,23 @@ sync = SyncManager(settings.sync_db_path)
 if settings.use_mock_corda:
     corda = MockCordaClient()
 else:
-    corda = CordaBridgeClient(settings.corda_bridge_url)
+    corda = CordaBridgeClient(settings.corda_bridge_url, settings.corda_bridge_api_key)
 if settings.use_mock_hedera:
     hedera = MockHederaClient()
 else:
     hedera = HederaClientImpl(settings.hedera_topic_id, settings.hedera_account_id,
                               settings.hedera_private_key, settings.mirror_node_url)
-pipeline = Pipeline(corda, hedera, sync)
-cases = CaseService(store, corda, hedera, sync)
+
+if settings.proof_signing_key:
+    signer = ProofSigner.from_hex(settings.proof_signing_key)
+elif settings.use_mock_hedera:
+    logging.warning("PROOF_SIGNING_KEY absent : clé temporaire (preuves invalides après redémarrage)")
+    signer = ProofSigner.generate()
+else:
+    raise RuntimeError("PROOF_SIGNING_KEY est requis pour publier sur Hedera")
+
+pipeline = Pipeline(corda, hedera, sync, signer)
+cases = CaseService(store, corda, hedera, sync, signer)
 
 
 @asynccontextmanager
@@ -81,6 +91,12 @@ def health():
             "directory": settings.storage_dir,
         },
     }
+
+
+@app.get("/proofs/public-key")
+def proof_public_key():
+    """Clé publique pour vérifier soi-même les preuves lues sur le topic Hedera."""
+    return {"algorithm": ALGORITHM, "public_key": signer.public_key_hex()}
 
 
 @app.get("/dashboard/statistics")

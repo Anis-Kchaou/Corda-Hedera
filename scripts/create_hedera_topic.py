@@ -1,4 +1,9 @@
-"""Create an HCS topic on Hedera Testnet."""
+"""Create an HCS topic on Hedera Testnet.
+
+The topic has a submit key: Hedera rejects any message not signed by the operator
+key, so nobody else can publish fake proofs to it. The admin key allows rotating
+that submit key later (TopicUpdateTransaction).
+"""
 import os
 from pathlib import Path
 
@@ -32,7 +37,11 @@ client.set_operator(
 
 operator_key = PrivateKey.from_string(private_key)
 transaction = (
-    TopicCreateTransaction(memo="Corda-Hedera medical proof")
+    TopicCreateTransaction(
+        memo="Corda-Hedera medical proof",
+        admin_key=operator_key.public_key(),
+        submit_key=operator_key.public_key(),
+    )
     .freeze_with(client)
     .sign(operator_key)
 )

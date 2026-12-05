@@ -1,7 +1,9 @@
 """Les 4 scénarios de démonstration, avec les mocks (aucun réseau requis)."""
+import json
 import tempfile
 
 from app.clients.mock import MockCordaClient, MockHederaClient
+from app.core.proof_signing import ProofSigner
 from app.core.storage import OffChainStore
 from app.modules.pipeline import Pipeline
 from app.modules.sync_manager import SyncManager
@@ -13,7 +15,9 @@ RECORD = {"nom": "Test", "prenom": "Fictif", "diagnostic": "grippe", "analyses":
 def make_env():
     store = OffChainStore(tempfile.mkdtemp())
     corda, hedera, sync = MockCordaClient(), MockHederaClient(), SyncManager(":memory:")
-    return store, corda, hedera, sync, Pipeline(corda, hedera, sync), CaseService(store, corda, hedera, sync)
+    signer = ProofSigner.generate()
+    return (store, corda, hedera, sync, Pipeline(corda, hedera, sync, signer),
+            CaseService(store, corda, hedera, sync, signer))
 
 
 def test_scenario_1_valid():
@@ -22,6 +26,7 @@ def test_scenario_1_valid():
     pipe.poll_once()
     result = svc.verify(case["case_id"])
     assert result["status"] == "VALID"
+    assert result["proof_signature"] == "VALID"
     assert result["corda_hash"] == result["hedera_hash"] == result["recomputed_hash"]
 
 
@@ -41,7 +46,35 @@ def test_scenario_3_inconsistent_proof():
     pipe.poll_once()
     seq = sync.latest_published(case["case_id"])["hedera_sequence"]
     hedera.tamper(seq, "f" * 64)
-    assert svc.verify(case["case_id"])["status"] == "INCONSISTENT"
+    result = svc.verify(case["case_id"])
+    assert result["status"] == "INCONSISTENT"
+    assert result["proof_signature"] == "INVALID"
+
+
+def test_forged_proof_with_matching_hash_is_rejected():
+    """Un attaquant recopie le bon hash mais signe avec sa propre clé."""
+    store, corda, hedera, sync, pipe, svc = make_env()
+    case = svc.create_case(RECORD)
+    pipe.poll_once()
+    seq = sync.latest_published(case["case_id"])["hedera_sequence"]
+    genuine = json.loads(hedera._messages[seq])
+    forged = ProofSigner.generate().wrap(json.dumps(genuine["proof"]))
+    hedera._messages[seq] = forged
+    result = svc.verify(case["case_id"])
+    assert result["corda_hash"] == result["hedera_hash"] == result["recomputed_hash"]
+    assert result["proof_signature"] == "INVALID"
+    assert result["status"] == "INCONSISTENT"
+
+
+def test_unsigned_proof_is_rejected():
+    store, corda, hedera, sync, pipe, svc = make_env()
+    case = svc.create_case(RECORD)
+    pipe.poll_once()
+    seq = sync.latest_published(case["case_id"])["hedera_sequence"]
+    hedera._messages[seq] = json.dumps(json.loads(hedera._messages[seq])["proof"])
+    result = svc.verify(case["case_id"])
+    assert result["proof_signature"] == "UNSIGNED"
+    assert result["status"] == "INCONSISTENT"
 
 
 def test_scenario_4_hedera_outage_then_recovery():

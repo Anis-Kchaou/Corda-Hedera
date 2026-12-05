@@ -22,3 +22,7 @@ class Settings:
     mirror_node_url: str = os.getenv("MIRROR_NODE_URL", "https://testnet.mirrornode.hedera.com")
 
     corda_bridge_url: str = os.getenv("CORDA_BRIDGE_URL", "http://localhost:10050")
+    corda_bridge_api_key: str = os.getenv("CORDA_BRIDGE_API_KEY", "")
+
+    # Clé Ed25519 (32 octets en hex) qui signe les preuves publiées sur Hedera.
+    proof_signing_key: str = os.getenv("PROOF_SIGNING_KEY", "")
